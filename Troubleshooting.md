@@ -90,18 +90,18 @@ administrator**.
 
 ---
 
-## ISO path problems
+## Image path problems
 
-### "Error: ISO file not found at '<path>'"
+### "Error: Image file not found at '<path>'"
 
 The resolver tried all four strategies (see
-[Command-Line Reference](Command-Line-Reference#iso-path-resolution)) and failed. Additional hints
+[Command-Line Reference](Command-Line-Reference#image-path-resolution)) and failed. Additional hints
 are printed when applicable:
 
 | Hint | Meaning |
 | --- | --- |
-| "The specified path is a directory..." | You passed a folder with zero or multiple `.iso` files. Point at a file, or ensure the folder contains exactly one ISO. |
-| "Tried looking for '<path>.iso'..." | The extensionless variant also does not exist. Check the file name. |
+| "The specified path is a directory..." | You passed a folder with zero or multiple image files. Point at a file, or ensure the folder contains exactly one `.iso`, `.xiso`, `.cso`, `.chd` or `.zar`. |
+| "Tried looking for '<path>.iso', '<path>.xiso', '<path>.cso', '<path>.chd' and '<path>.zar'..." | The extensionless variant also does not exist. Check the file name. |
 | "If your file path contains spaces..." | Quote the path: `"D:\My Games\Halo.iso"` |
 
 Note that the failure is also logged as a `FileNotFoundException` for diagnostics.
@@ -115,33 +115,66 @@ Use an absolute path or change to the correct directory first.
 
 ## Image format problems
 
-### "Error: XDVDFS magic string not found."
+### "Error: '<path>' is not a valid Xbox ISO/XISO image."
 
-The file exists and is large enough, but the volume descriptor is missing or invalid. The most common
-reasons:
+The file exists but no valid volume descriptor could be found. The most common reasons:
 
 1. It is a **PC ISO**, not an Xbox disc image.
 2. It is an **encrypted/Redump-style image** that must be converted to XISO first.
 3. It is a **corrupted or incomplete** download.
-4. It uses an **unsupported variant** (for example, a container format rather than a raw ISO).
+4. It uses an **unsupported layout** (for example, an Xbox 360/One file system rather than original-Xbox XDVDFS).
 
-### "Volume descriptor not found. This doesn't appear to be a valid Xbox ISO file."
+CISO-compressed images (`.cso`, including split `.1.cso` part sets) and Xbox ISO CHDs (`.chd`) are
+supported and decompressed on the fly, so they do not need to be extracted first. XISOSharp's
+underlying diagnostic (the probed locations and their failure reasons) is attached as the inner
+exception and written to the log file for support.
 
-The message includes the file size and every location the application probed, for example:
+### "Error: '<path>' is not a readable CHD file: ..."
 
-```text
-File size: 4,699,979,776 bytes (4482.66 MB)
+CHDSharp could not open the file as a CHD. Common causes:
 
-Tried the following locations:
-  - Sector 32 (Offset 0): Found data but magic ID mismatch (not a valid XDVDFS signature)
-  - Sector 32 (Offset 265879552): ...
-  - Sector 32 (Offset 34078720): ...
-  - Sector 32 (Offset 405798912): ...
-  - Sector 0 (Offset 0): ...
-```
+1. The file is **corrupt or incomplete** (an interrupted download or copy).
+2. It is **not a CHD at all** (a renamed container of another type).
+3. It is a **differential child CHD** whose parent is required (`Chderrrequiresparent`); merge it
+   with its parent (`chdman copy -i child.chd -ip parent.chd`) before mounting.
 
-Use the listed reasons to tell corruption ("file too small") apart from a wrong format ("magic ID
-mismatch"). See [XDVDFS Format](XDVDFS-Format) for the supported layouts.
+### "Error: '<path>' is a CD/GD-ROM CHD; only Xbox ISO CHDs are supported."
+
+The file is a valid CHD, but it stores a CD or GD-ROM image (2352-byte sectors) rather than an Xbox
+ISO. Convert the disc data to an Xbox ISO/XISO first, then encode it as a CHD.
+
+### "Error: '<path>' is not an Xbox ISO CHD (XDVDFS filesystem not found)."
+
+The CHD opened and decompressed, but its content is not an XDVDFS image — for example a PC ISO, an
+Xbox 360 disc image, an encrypted Redump dump, or a raw dump that still needs conversion. See
+[XDVDFS Format](XDVDFS-Format) for the supported layouts.
+
+### "Error: XDVDFS magic string not found."
+
+This variant is used for an image **embedded in a ZArchive** (or a renamed archive probed as one):
+the single archived file was streamed as an XISO but its volume descriptor did not validate. The
+archive itself is valid; the embedded file is not an Xbox image, so the archive mounts as a
+directory tree instead. See [XDVDFS Format](XDVDFS-Format) for the supported layouts.
+
+### "Error: '<path>' is not a valid ZArchive (.zar) file."
+
+The file has the `.zar` extension (or was detected as an archive) but its footer, name table, or file
+tree failed validation. Common causes:
+
+1. The file is **corrupt or incomplete** (an interrupted download or copy).
+2. It is **not a ZArchive** at all (a renamed `.iso`, `.zip`, or other container).
+3. It was produced by a **newer/unsupported ZArchive version** (the reader supports ZArchive 0.1.2).
+
+To verify the source, list the archive with a ZArchive tool such as `zarchive.exe`. If the archive is
+valid but mounts as a single `.iso` file, it uses the embedded-image layout and should have been
+detected as an XDVDFS image instead.
+
+### "Failed to read ZArchive: ..." or unreadable files inside a mounted ZAR
+
+ZArchiveSharp decompresses 64 KiB blocks on demand and keeps a small cache. A block that fails to
+decode causes a short read for that file (the mounted volume stays usable). If only some files are
+affected, the archive is likely corrupt; re-create it from the original ISO. Empty-named and
+over-long (`>= 0x80` character) ZAR entries are skipped by the underlying format reader.
 
 ### "Error: Invalid Entry" or unusual directory results
 
@@ -179,13 +212,20 @@ image if you suspect corruption.
 
 ### Performance feels slow for very large images
 
-Reads are streamed directly from the ISO; performance depends on disk speed and fragmentation. Mount
-to a local drive for best results; network shares and external USB drives are slower.
+Reads are streamed directly from the image; performance depends on disk speed and fragmentation. Mount
+to a local drive for best results; network shares and external USB drives are slower. ZArchive reads
+additionally decompress each 64 KiB block on first access and cache the most recent blocks, so the
+first pass over a `.zar` is CPU-bound while repeated reads of the same region are fast. CHD reads
+decompress each hunk on first access and cache the most recent hunk per handle; a codec such as
+`lzma` costs more CPU per hunk than `zlib` or `zstd`, so the first pass over a `.chd` is CPU-bound
+while sequential reads within a hunk are served from the cache.
 
 ### Antivirus interferes with mounting or reading
 
-The application opens the ISO with `FileShare.ReadWrite` specifically to coexist with scanners. If a
-scanner still locks the file, add an exclusion for the ISO folder or the application.
+The application opens the ISO, CISO or ZAR with `FileShare.ReadWrite` specifically to coexist with
+scanners. CHD files are opened by CHDSharp with `FileShare.Read` (multiple readers are allowed but
+not writers). If a scanner still locks the file, add an exclusion for the image folder or the
+application.
 
 ### The update prompt appears on every start
 
@@ -202,7 +242,7 @@ Include:
 2. The complete console output.
 3. The newest file in `logs\`.
 4. `error.log` (and `critical_error.log` if present).
-5. The ISO size and how it was produced (dump tool, format variant).
+5. The image size and how it was produced (dump tool, format variant, and for `.zar`/`.chd` the packer/encoder used, including the codec).
 
 Remember that warning-level logs may already have been submitted automatically; see
 [Privacy and Networking](Privacy-and-Networking).

@@ -5,7 +5,8 @@ history.
 
 | Version | Tag | Date |
 | --- | --- | --- |
-| Unreleased | `master` | 2026-09-12 |
+| Unreleased | `master` | 2026-09-29 |
+| 1.3.0 | `release_1.3.0` | 2026-09-13 |
 | 1.2.0 | `release_1.2.0` | 2026-06-21 |
 | 1.1.0 | `release_1.1.0` | 2026-04-12 |
 | 1.0.3 | `release_1.0.3` | 2026-02-13 |
@@ -15,8 +16,81 @@ history.
 
 ---
 
-## Unreleased (after 1.2.0)
+## Unreleased (1.4.0)
 
+- **Cross-platform.** The application was split into a shared `SimpleXisoDrive.Core` library and two
+  front ends: `SimpleXisoDrive` (Windows, Dokan) and `SimpleXisoDrive.Unix` (Linux/macOS, FUSE 3 via
+  `libfuse3`/macFUSE). Native builds are produced for `win-x64`, `win-arm64`, `linux-x64`,
+  `linux-arm64`, `osx-x64` and `osx-arm64`.
+- **Xbox ISO CHD support.** `.chd` images mount directly through CHDSharp with on-demand hunk
+  decompression (CHD V1–V5, all codecs). CD/GD-ROM CHDs are rejected up front and the decompressed
+  image must parse as XDVDFS. A renamed CHD still mounts by content detection.
+- **Virtual `image.iso`.** The `-i`/`--image-iso` option exposes the raw Xbox image as a virtual
+  read-only `image.iso` at the mount root. Plain ISO/XISO and CISO inputs are served on demand; a
+  ZArchive directory tree is synthesized into an XISO entirely in memory with XISOSharp's layout
+  primitives (byte-identical to `XisoWriter.PackFromDirectory` output for the same tree), and a
+  single-embedded-XISO archive serves the embedded image. Nothing is extracted to disk.
+- **Review fixes and hardening.** The volume size no longer double-counts `image.iso` for images
+  that are not additional content; extension-specific openers fall back to content detection so
+  renamed `.iso`/`.chd`/`.zar` files always mount; entry and listing caches are bounded (4096
+  entries / 512 listings) so a long-lived mount cannot grow without limit; disposal is idempotent
+  across volumes and decorators; and stream/reader ownership is closed on every error path.
+- **FUSE-specific fixes.** macOS uses the exported `fuse_new_31` entry point (macFUSE's libfuse3
+  disables ELF symbol versioning), the `statfs` wake-up poke allocates a buffer large enough for the
+  macOS structure, temporary mount directories are cleaned up, and option matching is
+  case-insensitive like the Windows front end.
+- **Services.** Logging is routed through Serilog with a console level switch (`--debug`) and a
+  rolling file sink; Warning-and-higher events are archived to `error.log` and forwarded to the bug
+  report API with an 8-per-minute rate limit. In-flight reports are tracked and given a 5-second
+  grace period at shutdown, all API clients share one connection pool, and the update prompt never
+  blocks scripted runs (the Windows message box is skipped when the console is redirected).
+- **Tests.** The suite grew from 89 to **336 tests**: 286 in `SimpleXisoDrive.Tests` and 50 in
+  `SimpleXisoDrive.Unix.Tests` (FUSE struct layouts, resolver, mount arguments, path/time/directory
+  helpers, option validation).
+- **Documentation.** Added a side menu for both renderings of this documentation: `docs/_Sidebar.md`
+  for the GitHub wiki and `docs/_data/navigation.yml` + `docs/_layouts/default.html` for the published
+  site (GitHub Pages). All pages were refreshed for the cross-platform, CHD and `--image-iso`
+  releases.
+
+## 1.3.0 - 2026-09-13
+
+- Added the `-i`/`--image-iso` option: the mount also exposes a virtual read-only `image.iso` file
+  at the volume root for emulators that only accept a disc image (such as xemu). Plain ISO/XISO and
+  CISO inputs are served on demand (CISO blocks are decompressed through the XISOSharp block
+  device), and a ZArchive directory tree is synthesized into an XISO entirely in memory (XISOSharp
+  layout primitives; file data read from the archive on demand) with no extraction. The synthesized
+  image is byte-identical to `XisoWriter.PackFromDirectory` output for the same tree.
+- Added ZArchive (`.zar`) mounting: directory-tree archives expose their game files directly, and
+  archives containing a single embedded XISO image mount that image — all with on-demand zstd block
+  decompression and no extraction to disk.
+- Introduced the `IVfsVolume`/`IVfsEntry` abstraction with `XisoVfsVolume`, `ZarVfsVolume`,
+  `ReaderOwningVfsVolume`, and `VfsVolumeFactory`; `VfsContainer` is now a facade over the selected
+  volume.
+- ZAR mounting uses the ZArchiveSharp 1.3.0 mount-host reader API: node-handle enumeration
+  (`TryGetDirEntry`), canonical names (`TryGetNodeName`), computed volume size
+  (`TotalUncompressedSize`), seekable entry streams (`OpenRead`), shared-read opens, and typed
+  `ZArchiveOpenFailure` reasons surfaced in errors.
+- Migrated all XDVDFS parsing to XISOSharp 1.2.0: path images use a keep-open `XisoExplorer` and
+  embedded images use the `XisoReader` stream APIs (including rebuilt sector-0 images). The in-repo
+  parser (`IsoSt`, `VolumeDescriptor`, `FileEntry`, `XisoFsFileAttributes`) was removed.
+- Path resolution now recognizes `.iso`, `.xiso`, `.cso` (single or split `.1.cso` sets), and
+  `.zar`, and a renamed ZArchive still mounts.
+- Added GitHub Actions CI: every push/pull request builds and tests on Windows and uploads TRX and
+  coverage artifacts; the `release_*` workflow verifies the tag against `AssemblyVersion`, packages
+  framework-dependent single-file `win-x64`/`win-arm64` zips, and creates the GitHub release.
+- Expanded the test suite from 43 to 110 tests, covering XISO directory trees and reads, the Dokan
+  operation layer, stream-backed embedded images, parallel reads, resolver CISO cases, the virtual
+  `image.iso` sources (including byte-identity with the whole-image writer), and API key
+  decryption.
+- Added tests for ZAR volumes, embedded XISO images, format detection, and the extended resolver.
+- Hardened error handling: locked or unreadable images surface real I/O errors instead of "invalid
+  image", ZArchive open failures keep their type (missing/denied/read error vs bad format), and the
+  embedded-ISO probe no longer leaks the archive reader on an unexpected error.
+- The API key for the bug report and stats endpoints is no longer stored in plain text: it is
+  double-encrypted in the assembly (AES-256-CBC over a SHA-256 XOR layer) and decrypted once at
+  startup.
+- Fixed a console race where the drag-and-drop key watcher could swallow the key press meant for an
+  error prompt.
 - Integrated Serilog logging with console and rolling file sinks.
 - Enriched bug reports with environment details (OS, architecture, bitness, paths).
 - Added regex match timeouts for wildcard searches and version parsing.
@@ -74,7 +148,7 @@ Initial public release lineage:
 ## Version scheme
 
 Versions follow `major.minor.patch`. Release tags use the `release_<version>` prefix (for example
-`release_1.2.0`), and the update checker extracts the numeric portion from GitHub tag names when
+`release_1.4.0`), and the update checker extracts the numeric portion from GitHub tag names when
 comparing against the installed version.
 
 See [Building](Building#versioning) for where to bump the version.

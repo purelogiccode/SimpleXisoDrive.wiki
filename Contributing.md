@@ -21,14 +21,14 @@ Repository: <https://github.com/purelogiccode/SimpleXisoDrive>
 
 Include as much of the following as possible:
 
-1. Application version (shown in logs; currently 1.2.0).
-2. Windows version and architecture (x64/ARM64).
-3. Dokan version installed.
+1. Application version (shown in logs; currently 1.4.0).
+2. Operating system and architecture (Windows x64/ARM64, Linux or macOS).
+3. Mount backend version: Dokan on Windows, FUSE 3 / macFUSE on Linux and macOS.
 4. The exact command line used.
 5. The complete console output.
-6. The newest `logs\simplexisodrive-*.log` file.
+6. The newest `logs/simplexisodrive-*.log` file.
 7. `error.log` and, if present, `critical_error.log`.
-8. The ISO's size and origin (dump tool and layout, if known).
+8. The image's size and origin (dump tool, format, and layout/packer, if known).
 
 Never attach copyrighted game data; a description of the failure and log excerpt is enough.
 
@@ -72,10 +72,12 @@ The project has a small, explicit style that reviewers expect:
 The `.editorconfig` disables three analyzer rules (`MA0004`, `MA0051`, `MA0015`); everything else
 should build cleanly with the enabled Meziantou and Roslynator analyzers.
 
-### Safety rules for parser changes
+### Safety rules for image access
 
-- Keep all ISO stream access inside `IsoSt` so it stays serialized by the stream lock.
-- Preserve cycle detection and iteration limits in `VfsContainer` traversals.
+- Keep all XDVDFS parsing inside XISOSharp; the application should only map virtual paths to the
+  library's entry APIs and translate its exceptions.
+- Keep image stream access serialized: rely on `XisoExplorer`'s internal lock for path-based mounts
+  and hold the volume's stream lock for embedded images.
 - Treat offsets and lengths from the image as untrusted input; validate against the stream length.
 - Never introduce a write path; the volume is read-only by design.
 
@@ -95,6 +97,10 @@ dotnet build CSharp_SimpleXisoDrive.sln -c Release
 dotnet test CSharp_SimpleXisoDrive.sln -c Release
 ```
 
+The same commands run in GitHub Actions on every push and pull request
+(`.github/workflows/ci.yml`), and the release workflow re-runs the suite before packaging a
+`release_*` tag. See [Building](Building#continuous-integration).
+
 ---
 
 ## Pull request checklist
@@ -104,7 +110,7 @@ dotnet test CSharp_SimpleXisoDrive.sln -c Release
 - [ ] Public API changes have XML documentation.
 - [ ] New behavior is covered by tests.
 - [ ] Documentation in `docs/` is updated when user-visible behavior changes.
-- [ ] The version is bumped in both `.csproj` files only when preparing a release.
+- [ ] The version is bumped in every `.csproj` file only when preparing a release.
 - [ ] No secrets, personal paths, or unrelated formatting changes are included.
 
 Use clear commit messages that describe the change, for example:
@@ -118,10 +124,13 @@ Fix directory traversal aborting on empty names
 
 ## Documentation contributions
 
-The pages in `docs/` are written in Markdown and mirror the GitHub wiki. When editing:
+The pages in `docs/` are written in Markdown and drive both the GitHub wiki and the published
+documentation site. When editing:
 
-- keep links relative (`[Installation](Installation)`);
-- update `_Sidebar.md` when adding a page;
+- keep links wiki-style (`[Installation](Installation)`); the site layout rewrites them to the
+  generated pages at runtime;
+- update the side menus when adding or renaming a page: `docs/_Sidebar.md` (wiki) and
+  `docs/_data/navigation.yml` (site);
 - prefer precise, verifiable statements over marketing language;
 - include exact error messages and file paths where relevant.
 

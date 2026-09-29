@@ -6,18 +6,29 @@ Short answers to frequently asked questions.
 
 ### What is SimpleXisoDrive?
 
-A Windows utility that mounts original Xbox ISO images as read-only virtual drives or folder mount
-points, so their contents can be browsed in Explorer or copied with normal tools.
+A utility that mounts original Xbox ISO/XISO images, Xbox ISO CHD images (`.chd`) and ZArchive
+(`.zar`) files as read-only virtual drives or folder mount points, so their contents can be browsed
+in the file manager or copied with normal tools.
 
 ### What is an XISO?
 
 "XISO" commonly refers to an Xbox disc image in the XDVDFS layout. SimpleXisoDrive supports both
 standard dumps (descriptor at sector 32) and rebuilt images (descriptor at sector 0).
+CISO-compressed variants (`.cso`, either a single file or a split `.1.cso` part set) are supported
+too and are decompressed on the fly — no extraction step is needed. Xbox ISO images stored as CHD
+(`.chd`) are supported as well and are decompressed hunk-by-hunk on demand.
 
-### Does the application modify my ISO?
+### What is a ZAR, and can I mount one?
 
-No. The image is opened with read access only, and every mutating file system operation is denied.
-Dokan is also configured with write protection.
+A `.zar` file is a ZArchive: a directory tree stored with per-block zstd compression (used by the
+scene to compress dumped game files). SimpleXisoDrive mounts the archived tree directly, or — when
+the archive contains a single embedded XISO image — the image's contents. No extraction to disk is
+performed; blocks are decompressed on demand.
+
+### Does the application modify my ISO or ZAR?
+
+No. The image or archive is opened with read access only, and every mutating file system operation is
+denied. Dokan is also configured with write protection.
 
 ### Why can I not write to the mounted drive?
 
@@ -35,8 +46,8 @@ Creating global drive letters through Dokan is more reliable when the process is
 
 ### Which drive letters does drag-and-drop use?
 
-The first free letter among `M:`, `N:`, `O:`, `P:`, `Q:`, and `R:`. If all are in use, use the
-command line with a specific letter.
+On Windows, the first free letter among `M:`, `N:`, `O:`, `P:`, `Q:`, and `R:`. If all are in use,
+use the command line with a specific letter. Drag-and-drop does not exist on Linux and macOS.
 
 ### Can I mount multiple images at once?
 
@@ -45,7 +56,11 @@ and mount point. Each instance uses its own `VfsContainer`.
 
 ### Does it support Xbox 360 or Xbox One images?
 
-No. Only the original Xbox XDVDFS format is supported. Xbox 360 images use different file systems.
+ISO and CHD mounting is limited to the original Xbox XDVDFS format; Xbox 360 and Xbox One discs use
+different file systems and are not parsed (a CHD of an Xbox 360 disc is rejected). ZArchive mounting
+is format-agnostic, though: any `.zar` directory tree (including one packed from Xbox 360 game files)
+is exposed as-is. If a `.zar` contains a raw Xbox 360 ISO as a single file, that file is shown but
+its internal file system is not parsed.
 
 ### What are XGD1, XGD3, and GLOBAL partitions?
 
@@ -99,19 +114,22 @@ Self-contained builds remove the runtime prerequisite entirely.
 
 ### Does it run on Linux or macOS?
 
-No. The application depends on Windows-specific APIs and the Dokan driver. A port would require a
-different file system driver (for example FUSE) and substantial changes.
+Yes. Linux and macOS use a FUSE 3 backend (`libfuse3` on Linux, macFUSE on macOS) instead of Dokan,
+with native builds for x64 and ARM64. See [Linux and macOS](Linux-and-macOS) for prerequisites and
+usage; drag-and-drop and drive letters are Windows-only.
 
 ### Why does an ISO that works elsewhere fail here?
 
 Common reasons: the image is not XDVDFS (PC ISO), it is an encrypted Redump image, it is incomplete,
 or it uses a layout variant that is not among the supported offsets. The error message lists every
-probed location.
+probed location. A `.chd` that reports "not an Xbox ISO CHD" contains something other than an Xbox
+ISO once decompressed (for example a CD, GD-ROM or Xbox 360 disc image); differential child CHDs
+must be merged with their parent first.
 
 ### Can I use a folder on a network share as the mount point?
 
-Use a local NTFS folder. Drive letters and NTFS folder mount points are supported; UNC mount points
-are not.
+On Windows, use a local NTFS folder: drive letters and NTFS folder mount points are supported; UNC
+mount points are not. On Linux and macOS any existing local directory can be used.
 
 ### Is the source code available?
 

@@ -24,7 +24,7 @@ No other connections are made by the application.
 ```json
 {
   "applicationId": "simplexisodrive",
-  "version": "1.2.0"
+  "version": "1.4.0"
 }
 ```
 
@@ -40,8 +40,9 @@ receives the request from your IP address and the `User-Agent` string, as with a
 The response is parsed locally to compare versions. Failures are logged locally at Information level
 and are deliberately excluded from bug reports.
 
-If no newer version exists, nothing is displayed. If stdin is redirected (for example, when the
-application is started by a script), the interactive prompt is skipped.
+If no newer version exists, nothing is displayed. If stdin/stdout is redirected (for example, when
+the application is started by a script), the interactive prompt is skipped on every platform: the
+version details and release URL are printed instead and the Windows message box is not shown.
 
 ---
 
@@ -56,7 +57,7 @@ an unhandled exception, or an unobserved task exception.
 | --- | --- | --- |
 | `message` | Rendered report | Environment + error + exception sections |
 | `applicationName` | Constant | `SimpleXisoDrive` |
-| `version` | Assembly metadata | `1.2.0` |
+| `version` | Assembly metadata | `1.4.0` |
 | `userInfo` | `Environment.UserName` | Windows account name |
 | `environment` | Runtime information | OS description and architecture |
 | `stackTrace` | Exception `ToString()` | Managed stack trace |
@@ -71,15 +72,16 @@ The report body also includes:
 
 ### What is never included
 
-- The contents of the ISO image or any file on disk.
+- The contents of the mounted image or any file on disk.
 - File names or directory listings, unless they appear inside an exception message or stack trace
   (for example, when an I/O operation fails on a specific file).
 - Passwords, credentials, or machine identifiers.
 
 ### Authentication
 
-Both API endpoints require an API key that is compiled into the client. The key authorizes the
-application to submit reports; it is not a user credential.
+Both API endpoints require an API key. The key is not stored in plain text: it is double-encrypted
+in the binary (AES-256-CBC over a SHA-256 XOR layer) and decrypted once at startup by
+`ApiKeyProvider`. The key authorizes the application to submit reports; it is not a user credential.
 
 ---
 

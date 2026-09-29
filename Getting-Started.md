@@ -1,9 +1,12 @@
 # Getting Started
 
-This page walks through the two supported ways to mount an Xbox ISO image: drag-and-drop and the
-command line.
+This page walks through the two supported ways to mount an Xbox image on Windows: drag-and-drop and
+the command line. Xbox ISO/XISO images (`.iso`, `.xiso`), CISO-compressed images (`.cso`), Xbox ISO
+CHD images (`.chd`) and ZArchive (`.zar`) files are supported.
 
-Before you begin, make sure [Dokan and the .NET runtime are installed](Installation).
+Before you begin, make sure [Dokan and the .NET runtime are installed](Installation). On Linux and
+macOS the workflow is command-line only with a directory mount point; see
+[Linux and macOS](Linux-and-macOS) for the platform-specific steps.
 
 ---
 
@@ -11,17 +14,20 @@ Before you begin, make sure [Dokan and the .NET runtime are installed](Installat
 
 Every run follows the same sequence:
 
-1. The console is switched to the green-on-black theme and cleared.
+1. The console is switched to the green-on-black theme and cleared (Windows).
 2. Global exception handlers are installed so that crashes are logged and reported.
-3. The application verifies that `dokan2.dll` exists. If it does not, actionable instructions are
-   printed and the process exits with code `1`.
+3. The application verifies its mount backend: `dokan2.dll` on Windows, or the FUSE 3 library and
+   `/dev/fuse` on Linux. If it is missing, actionable instructions are printed and the process
+   exits with code `1`.
 4. The application checks GitHub for a newer release and may prompt you to open the release page.
 5. Arguments are parsed:
    - **no arguments** - usage is printed and the process waits for a key;
    - **one argument** - treated as a drag-and-drop mount (automatic drive letter, Explorer opens);
-   - **two or more arguments** - ISO path followed by mount point and optional flags.
-6. The ISO path is resolved (see [path resolution](Command-Line-Reference#iso-path-resolution)).
-7. The ISO is opened, the volume descriptor is validated, and the Dokan file system is mounted.
+   - **two or more arguments** - image path followed by mount point and optional flags.
+6. The image path is resolved (see [path resolution](Command-Line-Reference#image-path-resolution)).
+7. The image is opened, validated, and the Dokan file system is mounted. For `.chd` files the
+   decompressed Xbox image is validated as XDVDFS and served hunk-by-hunk; for `.zar` files the
+   archive tree (or a single embedded XISO image) is exposed.
 8. The console remains open until the volume is unmounted.
 
 ---
@@ -30,20 +36,20 @@ Every run follows the same sequence:
 
 This is the fastest way to mount an image and requires no typing.
 
-1. Locate an Xbox ISO file in File Explorer.
-2. Drag the `.iso` file and drop it onto `SimpleXisoDrive.exe`.
+1. Locate an Xbox ISO/XISO (`.iso`, `.xiso`), CISO (`.cso`), Xbox ISO CHD (`.chd`) or ZArchive (`.zar`) file in File Explorer.
+2. Drag the file and drop it onto `SimpleXisoDrive.exe`.
 3. A console window opens. The application:
    - validates the path,
    - chooses the first free drive letter from `M:` through `R:`,
    - mounts the image read-only,
    - opens Windows Explorer at the new drive.
 4. Use the files as you would from any read-only drive. Copying files out is allowed; writing to
-   the mounted volume is not.
+   the mounted volume is not. ZArchive contents are decompressed on demand.
 5. **To unmount:** click the console window and press any key. Alternatively close the console
    window, or press `Ctrl+C`.
 
-If the ISO path is invalid, the console prints the error, a set of hints, and waits for a key press
-before closing so the message is not lost.
+If the image path is invalid, the console prints the error, a set of hints, and waits for a key
+press before closing so the message is not lost.
 
 > Drag-and-drop always launches Explorer. If you do not want Explorer to open, use the
 > [command line](Command-Line-Reference) instead.
@@ -55,7 +61,7 @@ before closing so the message is not lost.
 Open **Windows Terminal**, **PowerShell**, or **Command Prompt** and run:
 
 ```shell
-SimpleXisoDrive.exe <PathToIsoFile> <MountPoint> [options]
+SimpleXisoDrive.exe <PathToImageFile> <MountPoint> [options]
 ```
 
 ### Mount to a drive letter
@@ -66,6 +72,27 @@ SimpleXisoDrive.exe "D:\Games\Halo.iso" Z:
 
 The image becomes available as drive `Z:`. A trailing backslash (`Z:\`) is accepted as well; the
 application removes it because the Dokan driver expects the form without it.
+
+### Mount a ZArchive
+
+A `.zar` archive is mounted exactly like an ISO. The stored game tree appears at the root of the
+drive; if the archive wraps a single XISO image, the image's contents are shown instead:
+
+```shell
+SimpleXisoDrive.exe "D:\Games\Halo.zar" Z:
+```
+
+### Mount an Xbox ISO CHD
+
+An Xbox ISO stored as CHD is mounted exactly like an ISO. Hunks are decompressed on demand, so the
+mount appears immediately and the source `.chd` is never modified:
+
+```shell
+SimpleXisoDrive.exe "D:\Games\Halo.chd" Z:
+```
+
+Only CHDs whose decompressed image is a valid Xbox ISO are accepted. CD/GD-ROM CHDs and
+differential child CHDs (which need their parent merged first) are rejected with a clear error.
 
 ### Mount into an NTFS folder
 
@@ -99,7 +126,7 @@ SimpleXisoDrive.exe "D:\Games\Halo.iso" Z: -d -l
 
 ### Let the application choose a drive letter
 
-If you pass only the ISO path, the application behaves like drag-and-drop:
+If you pass only the image path, the application behaves like drag-and-drop:
 
 ```shell
 SimpleXisoDrive.exe "D:\Games\Halo.iso"
@@ -144,7 +171,7 @@ Expected console output (simplified):
 ```
 
 Windows Explorer opens at `P:\`, which shows the contents of the disc under the volume label
-`XBOX_ISO`.
+`XBOX_ISO` (ISO/XISO/CHD) or `XBOX_ZAR` (ZArchive).
 
 ---
 

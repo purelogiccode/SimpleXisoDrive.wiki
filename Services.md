@@ -37,11 +37,21 @@ All paths are relative to the directory containing `SimpleXisoDrive.exe`.
 ```text
 [HH:mm:ss INF] === SimpleXisoDrive Started ===
 [HH:mm:ss INF] Arguments: D:\Games\Halo.iso | Z: | -l
-[HH:mm:ss DBG] Detected standard Xbox ISO format (sector 32)
+[HH:mm:ss DBG] Resolved 'D:\Games\Halo' to 'D:\Games\Halo.iso'
 [HH:mm:ss INF] Mount successful: 'D:\Games\Halo.iso' -> 'Z:'
 [HH:mm:ss INF] Unmount signal received. Cleaning up...
 [HH:mm:ss INF] Unmounted.
 ```
+
+---
+
+## ApiKeyProvider
+
+`ApiKeyProvider` supplies the shared API key for the bug report and stats endpoints. The key is
+never stored in plain text: two independent layers protect it in the assembly (an AES-256-CBC
+outer layer over a SHA-256 XOR inner layer), and `Preload()` decrypts it once during startup.
+Decryption failures are logged at Error level and disable remote reporting without affecting the
+mount.
 
 ---
 
@@ -72,8 +82,8 @@ logging is off.
 `BuildReport` produces a text report with three sections:
 
 1. **Environment details** - date/time with offset, application name and version, OS description,
-   OS and process architecture, process/OS bitness, Windows version string, processor count, base
-   directory, and temp path.
+   OS and process architecture, process/OS bitness, operating system name and version string,
+   processor count, base directory, and temp path.
 2. **Error details** - severity level and message.
 3. **Exception details** - type, message, source, and stack trace (or `None` placeholders).
 
@@ -99,8 +109,9 @@ logging is off.
 | `stackTrace` | Exception `ToString()` or `No exception attached.` |
 
 The request carries an API key header and uses a 30-second timeout. Non-success responses and
-exceptions are written to `critical_error.log`. The static `HttpClient` is registered for disposal
-on process exit and can also be disposed explicitly through `DisposeHttpClient`.
+exceptions are written to `critical_error.log`. The static `HttpClient` is disposed automatically
+on process exit (`ProcessExit`). All API clients (bug report, stats, update check) are created by
+the shared `ApiHttpClientFactory`, which reuses one connection pool and TLS configuration.
 
 ### When reports are sent
 
@@ -113,6 +124,10 @@ on process exit and can also be disposed explicitly through `DisposeHttpClient`.
 Update checker network failures are deliberately logged at Information level only and are **not**
 forwarded. See [Privacy and Networking](Privacy-and-Networking) for the full data-flow description.
 
+Remote reports are tracked while in flight (`BugReport.PendingReports`), and both front ends call
+`BugReport.WaitForPendingReportsAsync(TimeSpan.FromSeconds(5))` during shutdown so a clean exit does
+not cut off a report that is already being sent.
+
 ---
 
 ## BugReportSink
@@ -124,7 +139,7 @@ forwarded. See [Privacy and Networking](Privacy-and-Networking) for the full dat
 | Threshold | Attached at `Warning`; ignores lower levels |
 | Rate limit | Maximum 8 reports per minute per process (the API permits 10) |
 | Local output | Every accepted report is appended to `error.log` |
-| Remote output | Fire-and-forget `SendToApiAsync` on a background task |
+| Remote output | Tracked background send (`SendTrackedAsync`); shutdown can wait for it via `WaitForPendingReportsAsync` |
 | Failure policy | All exceptions are swallowed; a sink must never break logging |
 
 Rate limiting uses a static queue of timestamps, trimmed to a one-minute window.
@@ -148,8 +163,9 @@ The result controls two behaviors:
 
 ## StatsService
 
-`StatsService.ReportLaunchAsync()` reports an anonymous launch event. It is fire-and-forget and never
-blocks startup.
+`StatsService.ReportLaunch()` reports an anonymous launch event. It is fire-and-forget and never
+blocks startup; the internal `ReportLaunchAsync(HttpClient)` overload is the awaitable, testable
+core and skips the request when no API key is available.
 
 | Property | Value |
 | --- | --- |
@@ -158,7 +174,7 @@ blocks startup.
 | Authentication | `Bearer` token header |
 | Payload | `{ "applicationId": "simplexisodrive", "version": "<assembly version>" }` |
 | Timeout | 10 seconds |
-| Failure handling | Timeouts, connection failures, and other errors are logged at Debug/Warning level and ignored |
+| Failure handling | Timeouts, connection failures, and other errors are logged at Debug level and ignored (never forwarded to the bug report API) |
 
 No user, machine, or file information is included in this request.
 
@@ -166,16 +182,18 @@ No user, machine, or file information is included in this request.
 
 ## UpdateChecker
 
-`UpdateChecker.CheckForUpdateAsync()` queries the GitHub releases API at startup.
+`UpdateChecker.CheckForUpdateAsync()` queries the GitHub releases API at startup. The front end
+supplies the user prompt: Windows uses a native message box, Unix uses the console prompt.
 
 | Step | Detail |
 | --- | --- |
 | Request | `GET https://api.github.com/repos/purelogiccode/SimpleXisoDrive/releases/latest` with `User-Agent: SimpleXisoDrive-UpdateChecker` |
 | Timeout | 5 seconds |
 | Parsing | Extracts `tag_name` and `html_url`, then matches `\d+\.\d+\.\d+` (1-second regex timeout) |
-| Comparison | Newer than the running assembly version wins |
-| Prompt | `Open the release page in your browser? [Y/n]`; pressing `n`/`N` cancels |
-| Redirected input | The prompt is skipped entirely |
+| Comparison | Newer than the entry assembly version wins |
+| Prompt (Windows) | Native message box (`WindowsUpdatePrompt.ConfirmOpenRelease`) showing current/latest versions and asking whether to open the release page; `Yes` opens the browser |
+| Prompt (Unix) | Console prompt: `Open the release page in your browser? [Y/n]`; pressing `n`/`N` cancels |
+| Non-interactive runs | The prompt is always skipped when input/output is redirected or the process has no interactive session: the version details and download URL are printed instead, so scripts and scheduled tasks can never block on a dialog (on Windows a modal message box would otherwise wait indefinitely) |
 | Browser launch | Uses the default browser via shell execute |
 | Failure handling | Logged at Information level only and never forwarded to the bug report API |
 

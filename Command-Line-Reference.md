@@ -1,24 +1,33 @@
 # Command-Line Reference
 
-This page documents every command-line argument, option, and behavior of `SimpleXisoDrive.exe`.
+This page documents every command-line argument, option, and behavior of the `SimpleXisoDrive`
+executables. `SimpleXisoDrive.exe` is the Windows (Dokan) front end; `SimpleXisoDrive` is the
+Linux/macOS (FUSE 3) front end. The arguments and options are the same on every platform; the
+differences are noted inline.
 
 ---
 
 ## Synopsis
 
 ```text
+# Windows
 SimpleXisoDrive.exe
-SimpleXisoDrive.exe <iso-file>
-SimpleXisoDrive.exe <iso-file> <mount-path> [options...]
+SimpleXisoDrive.exe <image-file>
+SimpleXisoDrive.exe <image-file> <mount-path> [options...]
+
+# Linux / macOS
+SimpleXisoDrive
+SimpleXisoDrive <image-file>
+SimpleXisoDrive <image-file> [mount-path] [options...]
 ```
 
 ## Arguments
 
 | Argument | Required | Description |
 | --- | --- | --- |
-| `<iso-file>` | Yes, when arguments are supplied | Path to the Xbox ISO image. May omit the `.iso` extension in some cases (see [path resolution](#iso-path-resolution)). Paths containing spaces must be quoted. |
-| `<mount-path>` | No | Drive letter such as `Z:` or `Z:\`, or the full path to an existing empty NTFS folder such as `C:\Mounts\Halo`. Required when options are supplied. |
-| `[options...]` | No | Zero or more option flags. All arguments after the mount path are scanned for options. |
+| `<image-file>` | Yes, when arguments are supplied | Path to the Xbox image (`.iso`, `.xiso`, `.cso`, `.chd`) or ZArchive (`.zar`). May omit the extension in some cases (see [path resolution](#image-path-resolution)). Paths containing spaces must be quoted. |
+| `<mount-path>` | No | Windows: drive letter such as `Z:` or `Z:\`, or the full path to an existing empty NTFS folder such as `C:\Mounts\Halo`; required when options are supplied. Linux/macOS: an existing directory; when omitted, a temporary directory is created, printed after mounting, and removed on unmount. |
+| `[options...]` | No | Zero or more option flags. All arguments after the mount path must be recognized options; extra positional arguments are rejected. |
 
 ## Options
 
@@ -26,12 +35,34 @@ SimpleXisoDrive.exe <iso-file> <mount-path> [options...]
 | --- | --- | --- |
 | `--debug` | `-d` | Enables Dokan debug mode and routes Dokan's internal log output to stderr/console. Useful for diagnosing mount or file access problems. |
 | `--launch` | `-l` | Opens Windows Explorer at the mount path after a successful mount. |
+| `--image-iso` | `-i` | Also exposes the raw Xbox image as a virtual read-only `image.iso` file at the mount root, for emulators that only accept a disc image (such as xemu). See [Virtual image.iso](#virtual-imageiso). |
 
-Option matching is case-insensitive. Any token after the mount path that is not a recognized option
-is ignored rather than treated as an error.
+Option matching is case-insensitive and options may appear in any order after the mount path.
+Unknown options and unexpected positional arguments are rejected with an error and the usage text,
+matching the Unix front end.
 
-> In single-argument (drag-and-drop) mode, `--launch` is implied and `--debug` is not available.
-> Use the two-argument form if you need debug output.
+> In single-argument (drag-and-drop) mode, `--launch` is implied and `--debug`/`--image-iso` are not
+> available. Use the two-argument form if you need those options.
+
+## Virtual image.iso
+
+`--image-iso` adds a synthetic read-only file named `image.iso` at the root of the mounted volume
+while the normal file tree remains browsable. The raw image bytes are served as follows:
+
+| Input | `image.iso` content |
+| --- | --- |
+| Plain ISO/XISO (`.iso`, `.xiso`) | The image file itself. |
+| CISO (`.cso`, including split `.1.cso` sets) | The decompressed Xbox image, decoded on demand. |
+| Xbox ISO CHD (`.chd`) | The decompressed Xbox image, decoded hunk-by-hunk on demand. |
+| ZArchive with a single embedded XISO | The embedded image, decompressed on demand. |
+| ZArchive directory tree | An XISO synthesized in memory from the archived files (volume descriptor, directory tables and file extents built with XISOSharp's layout primitives). File data is read from the archive on demand — nothing is extracted and the mount appears immediately. |
+
+If the mounted image already contains a real file named `image.iso`, that real file is shown instead
+of the synthetic one.
+
+The synthetic file counts towards the reported volume size only when it is additional content
+(a ZArchive directory tree). For plain images, CISO and CHD, `image.iso` is the same image the
+volume is already mounted from, so its length is not added twice.
 
 ## Behavior by argument count
 
@@ -39,11 +70,14 @@ is ignored rather than treated as an error.
 | --- | --- |
 | `0` | Prints usage and a drag-and-drop hint, waits for a key press, exits with code `1`. |
 | `1` | Drag-and-drop mode: validates the path, automatically selects the first free drive letter from `M:` through `R:`, mounts, opens Explorer, and waits for a key press or a mount failure. |
-| `2+` | Standard mode: `<iso-file>` and `<mount-path>` are used as-is, options are parsed from the remaining arguments. The process stays in the foreground until `Ctrl+C` or process termination. |
+| `2+` | Standard mode: `<image-file>` and `<mount-path>` are used as-is, options are parsed from the remaining arguments. The process stays in the foreground until `Ctrl+C` or process termination. |
+
+On Linux and macOS there is no drag-and-drop mode or drive-letter selection: a missing mount path
+creates a temporary directory instead, and `--launch` opens the file manager (`xdg-open`/`open`).
 
 ### Single-argument (drag-and-drop) details
 
-- The ISO path must not be null, empty, or contain invalid path characters.
+- The image path must not be null, empty, or contain invalid path characters.
 - The preferred drive letters are tried in this order: `M:`, `N:`, `O:`, `P:`, `Q:`, `R:`.
 - If no preferred letter is free, an error is printed and the process exits with code `1` after a
   key press.
@@ -57,12 +91,14 @@ is ignored rather than treated as an error.
 - The application stays attached to the console and is stopped with `Ctrl+C`.
 - `Ctrl+C` is intercepted: it does not terminate the process abruptly, it requests an unmount and
   then exits cleanly with code `0`.
+- Unknown options and unexpected positional arguments print an error and the usage text, then exit
+  with code `1` (matching the Unix front end).
 - If the mount path is a drive letter (`X:\`) and the process is not elevated, a warning is printed
   suggesting that administrator privileges may be required for a successful mount.
 
 ---
 
-## ISO path resolution
+## Image path resolution
 
 Not every missing file is reported immediately. The application applies four resolution strategies
 in order and stops at the first match:
@@ -70,18 +106,19 @@ in order and stops at the first match:
 | Order | Rule | Example |
 | --- | --- | --- |
 | 1 | If the path exists as given, use it. | `D:\Games\Halo.iso` |
-| 2 | If the path is a directory that contains exactly one `.iso` file, use that file. | `D:\Games` becomes `D:\Games\Halo.iso` |
-| 3 | If the path has no extension and `<path>.iso` exists, use it. | `D:\Games\Halo` becomes `D:\Games\Halo.iso` |
-| 4 | If the path is a bare filename (no directory separator), look in the current working directory, first as given and then with `.iso` appended. | `Halo` becomes `<cwd>\Halo.iso` |
+| 2 | If the path is a directory that contains exactly one image file (`.iso`, `.xiso`, `.cso`, `.chd` or `.zar`), use that file. A split CISO set (`game.1.cso`, `game.2.cso`, …) counts as one image and resolves to its first part. | `D:\Games` becomes `D:\Games\Halo.iso` |
+| 3 | If the path has no extension, try each supported extension in preference order (`.iso`, `.xiso`, `.cso`, `.chd`, `.zar`). | `D:\Games\Halo` becomes `D:\Games\Halo.iso` |
+| 4 | If the path is a bare filename (no directory separator), look in the current working directory, first as given and then with each supported extension appended. | `Halo` becomes `<cwd>\Halo.iso` |
 
 If none of the strategies match, the error output includes contextual hints:
 
-- the path is a directory (but contains zero or multiple `.iso` files);
-- an `.iso`-appended variant was tried and not found;
+- the path is a directory (but contains zero or multiple image files);
+- an extension-appended variant was tried and not found;
 - the path contains spaces but was not quoted.
 
-Resolution is case-insensitive in practice because Windows file system lookups are case-insensitive;
-the matching logic itself only performs literal `File.Exists`/`Directory.Exists` checks.
+Matching is case-insensitive: Windows file system lookups ignore case, and on case-sensitive file
+systems (Linux, macOS) the resolver scans directory entries with a case-insensitive comparison, so
+`game` finds `GAME.CHD` and a directory containing `GAME.ISO` still resolves.
 
 ---
 
@@ -109,7 +146,7 @@ Additional behavior:
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Clean unmount after a successful mount. |
-| `1` | Any failure: usage printed, Dokan missing, ISO not found, invalid image, mounting error, or unhandled exception. |
+| `1` | Any failure: usage printed, Dokan missing, image not found, invalid image, mounting error, or unhandled exception. |
 
 Errors are written to `stderr`. Diagnostics are additionally written to the log files described in
 [Services](Services).
@@ -118,12 +155,14 @@ Errors are written to `stderr`. Diagnostics are additionally written to the log 
 
 ## Console behavior
 
-- The console is set to a black background with green text and cleared at startup.
+- The Windows console is set to a black background with green text and cleared at startup; the Unix
+  console uses the terminal's own colors.
 - Serilog's console sink uses no color theme (plain text) with the template
   `[HH:mm:ss LEV] message`.
 - Error messages use `Console.Error`, so they can be redirected independently.
-- When standard input is redirected (for example, when run from a script), the update prompt is
-  skipped automatically.
+- When standard input/output is redirected (for example, when run from a script), the update prompt
+  is skipped automatically on every platform: the version details and download URL are printed
+  instead, and the Windows message box is not shown (so scripted runs can never block on a dialog).
 
 ---
 
@@ -148,7 +187,25 @@ SimpleXisoDrive.exe "D:\Games\Halo.iso" "C:\Mounts\Halo" --launch
 # Omit the extension and let the resolver find the file
 SimpleXisoDrive.exe "D:\Games\Halo" Z:
 
-# Mount the only ISO in a directory
+# Mount a ZArchive the same way
+SimpleXisoDrive.exe "D:\Games\Halo.zar" Z:
+
+# Mount a CISO image (single .cso or the first part of a split set)
+SimpleXisoDrive.exe "D:\Games\Halo.cso" Z:
+
+# Mount a CISO image and expose the decompressed image as image.iso
+SimpleXisoDrive.exe "D:\Games\Halo.cso" Z: --image-iso
+
+# Mount an Xbox ISO stored as CHD
+SimpleXisoDrive.exe "D:\Games\Halo.chd" Z:
+
+# Mount a CHD and expose the decompressed image as image.iso
+SimpleXisoDrive.exe "D:\Games\Halo.chd" Z: -i
+
+# Mount a ZArchive tree and expose a synthesized image.iso for an emulator
+SimpleXisoDrive.exe "D:\Games\Halo.zar" Z: -i
+
+# Mount the only image file in a directory
 SimpleXisoDrive.exe "D:\Games\HaloCollection" Z:
 ```
 
