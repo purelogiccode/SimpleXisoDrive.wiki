@@ -3,12 +3,13 @@
 This page describes how SimpleXisoDrive is structured, how a mount is created, and how file
 operations flow through the system.
 
-The application is split into a shared core (`SimpleXisoDrive.Core`) and two front ends: the Windows
-Dokan app (`SimpleXisoDrive`) and the Linux/macOS FUSE 3 app (`SimpleXisoDrive.Unix`). The core owns
-image parsing, the virtual file system and the services; the front ends only implement the mount
-backend, the command line and the platform UX. The diagram below shows the Windows front end; the
-Unix front end replaces `XboxIsoVfsDokan`/`Dokan` with `FuseFileSystem`/`FuseInterop` over
-`libfuse3`/macFUSE, and `DriveLetterSelector` with temporary mount directories.
+The application is split into a shared core (`SimpleXisoDrive.Core`), a standalone FUSE 3 mount
+library ([FuseSharp](FuseSharp)) and two front ends: the Windows Dokan app (`SimpleXisoDrive`) and
+the Linux/macOS FUSE 3 app (`SimpleXisoDrive.Unix`). The core owns image parsing, the virtual file
+system and the services; the front ends only implement the mount backend, the command line and the
+platform UX. The diagram below shows the Windows front end; the Unix front end replaces
+`XboxIsoVfsDokan`/`Dokan` with `FuseSharp`'s `FuseFileSystem`/`FuseInterop` over `libfuse3`/macFUSE,
+and `DriveLetterSelector` with temporary mount directories.
 
 ---
 
@@ -72,12 +73,14 @@ flowchart TD
 | `IRawImageSource` / `StreamRawImageSource` | `internal` | Reads raw image bytes at an offset from a seekable stream (plain ISO, CISO block device, decompressed CHD, or embedded XISO) or from the in-memory virtual XISO layout. Reads are serialized for Dokan's concurrent callbacks. |
 | `VirtualXisoImageSource` | `internal sealed class` | Synthesizes an XISO for a ZArchive directory tree entirely in memory: builds the directory tables with `DirectoryEntryTableWriter`, allocates sectors with `SectorAllocator`, emits the volume descriptor/ECMA-119 header/optimized tag, and serves file data from the archive on demand. No extraction, no temporary files. |
 | `XboxIsoVfsDokan` | `internal sealed class` (Windows) | Implements DokanNet's `IDokanOperations`. Maps Windows file system requests to `VfsContainer` calls, enforces read-only behaviour, and normalizes paths. |
-| `FuseFileSystem` | `internal sealed class` (Unix) | Mounts the `VfsContainer` through the FUSE 3 high-level API: `getattr`/`open`/`read`/`statfs`/`readdir`/`init` callbacks for Linux and macOS, read-only enforcement, and signal-driven unmounting through `fuse_exit`. |
-| `FuseInterop` | `internal static class` (Unix) | Platform-aware P/Invoke layer: resolves and loads `libfuse3`/macFUSE, declares the Linux and macOS `fuse_operations` layouts, picks the exported `fuse_new` entry point per platform, and pokes the mount with `statfs` to wake the loop. |
-| `FuseAvailability` | `internal static class` (Unix) | Probes the FUSE library, `/dev/fuse` and `fusermount3`, and prints installation guidance when FUSE is missing. |
+| `FuseFileSystem` | `public sealed class` (FuseSharp) | Mounts an `IFuseVolume` through the FUSE 3 high-level API: `getattr`/`open`/`read`/`statfs`/`readdir`/`init` callbacks for Linux and macOS, read-only enforcement, and signal-driven unmounting through `fuse_exit`. |
+| `FuseInterop` | `internal static class` (FuseSharp) | Platform-aware P/Invoke layer: resolves and loads `libfuse3`/macFUSE, declares the Linux and macOS `fuse_operations` layouts, picks the exported `fuse_new` entry point per platform, and pokes the mount with `statfs` to wake the loop. |
+| `FuseAvailability` | `public static class` (FuseSharp) | Probes the FUSE library, `/dev/fuse` and `fusermount3`, and prints installation guidance when FUSE is missing. |
+| `IFuseVolume` / `IFuseEntry` | `public interface` (FuseSharp) | The read-only volume contract consumed by `FuseFileSystem`: POSIX-path entry lookup, directory listing and file reads, plus label, creation time and size. |
+| `FuseVolumeAdapter` | `internal sealed class` (Unix) | Adapts an `IVfsVolume` (backslash-separated VFS paths) to `IFuseVolume`, translating paths and wrapping entries. |
 | `XisoExplorer` | `XISOSharp (external)` | Keep-open XISO image handle used by path-based mounts: eager volume probing, directory listing, entry lookup, and bounded file read streams. |
 | `XisoReader` | `XISOSharp (external)` | Static stream APIs used for images embedded in archives: volume probing (including rebuilt sector-0 images), directory listing, entry lookup, and raw data reads. |
-| `SerilogDokanLogger` | `public sealed class` | Routes DokanNet's internal log messages into Serilog. |
+| `SerilogDokanLogger` | `internal sealed class` | Routes DokanNet's internal log messages into Serilog. |
 | `InvalidImageException` | `public class` | Signals that a file is not a readable Xbox ISO/XISO image, Xbox ISO CHD or ZArchive. |
 
 ### Services
@@ -103,19 +106,27 @@ flowchart TD
    - `TaskScheduler.UnobservedTaskException`
 
    Both route exceptions to `BugReport.LogFatalException`.
-3. The application reports launch statistics (`StatsService.ReportLaunch`, fire-and-forget) and
-   verifies its mount backend: the Dokan runtime (`%SystemRoot%\System32\dokan2.dll`) on Windows,
-   or the FUSE library plus `/dev/fuse` on Linux (`FuseAvailability.Check`).
-4. Arguments are parsed and the image path is resolved (see
+3. Help flags (`-h`/`--help`) print the usage text and exit with code `0`, before any network call
+   or mount-backend probe.
+4. The application reports launch statistics (`StatsService.ReportLaunch`). The request is tracked
+   so shutdown can give it a bounded grace period (`StatsService.WaitForPendingReportAsync`).
+5. At startup, `UpdateChecker.CheckForUpdateAsync` queries the GitHub releases API. When a newer
+   release exists, the user is notified and asked whether to open the download page: on Windows
+   through a native message box (skipped when the console is redirected), on Unix through the
+   console prompt (skipped when input is redirected).
+6. A run without arguments prints the usage text and the drag-and-drop hint before the mount
+   backend is probed, so a missing runtime cannot hide the usage text.
+7. The mount backend is verified: the Dokan runtime (`%SystemRoot%\System32\dokan2.dll`) on
+   Windows, or the FUSE library plus `/dev/fuse` on Linux (`FuseAvailability.Check`).
+8. Arguments are parsed and the image path is resolved (see
    [Command-Line Reference](Command-Line-Reference)).
-5. `UpdateChecker.CheckForUpdateAsync` runs; on Windows an available update is offered through a
-   message box (skipped when the console is redirected), on Unix through the console prompt.
-6. `RunMountAsync` builds the `VfsContainer` (which selects an `IVfsVolume` via `VfsVolumeFactory`)
+9. `RunMountAsync` builds the `VfsContainer` (which selects an `IVfsVolume` via `VfsVolumeFactory`)
    and mounts the Dokan file system (Windows) or the FUSE file system (Unix).
-7. The process blocks until `Ctrl+C`, a key press (drag-and-drop mode), `fusermount3 -u`/`umount`
-   (Unix), or a failure.
-8. On shutdown the `VfsContainer` is disposed, the file stream is closed, pending bug reports get a
-   bounded grace period (`BugReport.WaitForPendingReportsAsync`), and `Log.CloseAndFlush()` is called.
+10. The process blocks until `Ctrl+C`, a key press (drag-and-drop mode), `fusermount3 -u`/`umount`
+    (Unix), or a failure.
+11. On shutdown the `VfsContainer` is disposed, the file stream is closed, pending stats and bug
+    reports get a bounded grace period (`StatsService.WaitForPendingReportAsync`,
+    `BugReport.WaitForPendingReportsAsync`), and `Log.CloseAndFlush()` is called.
 
 ---
 
@@ -286,19 +297,28 @@ CSharp_SimpleXisoDrive/
 |-- SimpleXisoDrive/                    # Windows application (net10.0-windows, Dokan)
 |   |-- Program.cs
 |   |-- CommandLineParser.cs            # argument parsing/validation
+|   |-- CommandLineException.cs         # invalid-argument error with usage hint
 |   |-- DriveLetterSelector.cs          # free M-R drive letter for drag-and-drop
 |   |-- DokanInstallation.cs            # dokan2.dll/dokan2.sys detection
+|   |-- DokanDownloadPrompt.cs          # missing-Dokan warning + download-page offer
+|   |-- WindowsMessageBox.cs            # shared native Yes/No message box
 |   |-- WindowsUpdatePrompt.cs          # native message box for update notifications
 |   |-- XboxIsoVfsDokan.cs
 |   |-- SerilogDokanLogger.cs
 |   |-- UsageText.cs
+|   |-- Models/
+|   |   |-- CommandLineArguments.cs     # parsed command-line data
+|   |   `-- DokanInstallationStatus.cs  # detected Dokan installation state
 |   `-- icon/xiso.ico, icon/xiso.png
+|-- FuseSharp/                          # FUSE 3 mount library (net10.0, packable)
+|   |-- FuseFileSystem.cs               # high-level API mount + callbacks
+|   |-- FuseInterop.cs                  # library loading, layouts, P/Invoke
+|   |-- FuseAvailability.cs             # libfuse3 / /dev/fuse / fusermount3 checks
+|   |-- IFuseVolume.cs / IFuseEntry.cs  # POSIX-path volume contract
+|   `-- AssemblyInfo.cs
 |-- SimpleXisoDrive.Unix/               # Linux/macOS application (net10.0, FUSE 3)
 |   |-- Program.cs
-|   `-- Fuse/
-|       |-- FuseFileSystem.cs           # high-level API mount + callbacks
-|       |-- FuseInterop.cs              # library loading, layouts, P/Invoke
-|       `-- FuseAvailability.cs         # libfuse3 / /dev/fuse / fusermount3 checks
+|   `-- FuseVolumeAdapter.cs            # IVfsVolume -> IFuseVolume path adaptation
 |-- SimpleXisoDrive.Tests/              # xUnit test project (net10.0-windows)
 `-- SimpleXisoDrive.Unix.Tests/         # xUnit test project (net10.0)
 ```
@@ -313,10 +333,10 @@ CSharp_SimpleXisoDrive/
 | `Serilog` | 4.4.0 | Structured logging core. |
 | `Serilog.Sinks.Console` | 6.1.1 | Console log output. |
 | `Serilog.Sinks.File` | 7.0.0 | Rolling file log output. |
-| `XISOSharp` | 1.4.1 | Xbox ISO/XISO image access: volume probing (including rebuilt sector-0 images), directory traversal, and file reads for the XISO volume. |
+| `XISOSharp` | 1.4.2 | Xbox ISO/XISO image access: volume probing (including rebuilt sector-0 images), directory traversal, and file reads for the XISO volume. |
 | `CHDSharp` | 1.4.3 | Pure-C# CHD reader: opens Xbox ISO CHDs and decompresses hunks on demand through `ChdImageStream`. |
 | `ZArchiveSharp` | 1.4.0 | Pure-C# ZArchive reader/writer; the mount-friendly reader API (node handles, entry streams, failure reasons) is used to mount `.zar` volumes. |
-| `Meziantou.Analyzer` | 3.0.290 | Build-time code analyzers. |
+| `Meziantou.Analyzer` | 3.0.291 | Build-time code analyzers. |
 | `Roslynator.Analyzers` | 5.0.0 | Build-time code analyzers. |
 
 Test projects: `Microsoft.NET.Test.Sdk` 18.10.1, `xunit` 2.9.3, `xunit.runner.visualstudio` 4.0.0,
